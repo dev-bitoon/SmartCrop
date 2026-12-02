@@ -43,22 +43,8 @@ class Prediction {
 }
 
 class ClassificationResult {
-  /// Top predictions (restricted to [selectedCropKey] when one was chosen).
+  /// Top predictions, best first.
   final List<Prediction> top;
-
-  /// The model's best guess over all 38 classes, ignoring the crop filter.
-  /// Used to warn when the photo looks like a different crop.
-  final Prediction unrestrictedBest;
-
-  /// Crop the user selected, or null for auto-detect.
-  final String? selectedCropKey;
-
-  /// Share of the model's total probability that fell on the selected crop
-  /// (1.0 for auto-detect). Low values mean the leaf doesn't look like it.
-  final double cropMatch;
-
-  /// Number of classes the model knows for the selected crop.
-  final int classesForCrop;
 
   /// The exact 224x224 image fed to the model, as PNG bytes.
   final Uint8List processedPng;
@@ -68,23 +54,12 @@ class ClassificationResult {
 
   const ClassificationResult({
     required this.top,
-    required this.unrestrictedBest,
-    required this.selectedCropKey,
-    required this.cropMatch,
-    required this.classesForCrop,
     required this.processedPng,
     required this.preprocessTime,
     required this.inferenceTime,
   });
 
   Prediction get best => top.first;
-
-  /// True when a crop was selected but the model strongly thinks it's another.
-  bool get looksLikeOtherCrop =>
-      selectedCropKey != null &&
-      unrestrictedBest.cropKey != selectedCropKey &&
-      unrestrictedBest.confidence > 0.6 &&
-      cropMatch < 0.25;
 }
 
 /// Wraps the Kaggle "rishitdagli/plant-disease" TFLite model
@@ -104,19 +79,6 @@ class PlantDiseaseClassifier {
 
   bool get isReady => _interpreter != null;
   int get inputSize => _inputShape[1];
-
-  /// Crop keys in label order, e.g. ["Apple", "Blueberry", ...].
-  List<String> get cropKeys {
-    final seen = <String>[];
-    for (final l in _labels) {
-      final k = cropKeyOf(l);
-      if (!seen.contains(k)) seen.add(k);
-    }
-    return seen;
-  }
-
-  int classCountFor(String cropKey) =>
-      _labels.where((l) => cropKeyOf(l) == cropKey).length;
 
   Future<void> load() async {
     if (_interpreter != null) return;
@@ -138,13 +100,8 @@ class PlantDiseaseClassifier {
         'output=$_outputShape labels=${_labels.length}');
   }
 
-  /// Classifies [imageFile]. When [cropKey] is given, only that crop's
-  /// classes are considered and their probabilities are re-normalised.
-  Future<ClassificationResult> classify(
-    File imageFile, {
-    String? cropKey,
-    int topK = 3,
-  }) async {
+  /// Classifies [imageFile] over all 38 classes (crop is auto-detected).
+  Future<ClassificationResult> classify(File imageFile, {int topK = 3}) async {
     if (_interpreter == null) await load();
     final interpreter = _interpreter!;
 
@@ -186,33 +143,15 @@ class PlantDiseaseClassifier {
     final probs = _toProbabilities(output.first);
     String label(int i) => i < _labels.length ? _labels[i] : 'Class $i';
 
-    final allRanked = List.generate(probs.length, (i) => i)
+    final ranked = List.generate(probs.length, (i) => i)
       ..sort((a, b) => probs[b].compareTo(probs[a]));
-    final unrestrictedBest =
-        Prediction(allRanked.first, label(allRanked.first), probs[allRanked.first]);
-
-    // 5. Restrict to the selected crop and re-normalise.
-    var candidates = allRanked;
-    var scale = 1.0;
-    var cropMatch = 1.0;
-    if (cropKey != null) {
-      candidates =
-          allRanked.where((i) => cropKeyOf(label(i)) == cropKey).toList();
-      cropMatch = candidates.fold<double>(0, (s, i) => s + probs[i]);
-      scale = cropMatch > 0 ? 1 / cropMatch : 1;
-    }
-
-    final top = candidates
+    final top = ranked
         .take(topK)
-        .map((i) => Prediction(i, label(i), probs[i] * scale))
+        .map((i) => Prediction(i, label(i), probs[i]))
         .toList();
 
     return ClassificationResult(
       top: top,
-      unrestrictedBest: unrestrictedBest,
-      selectedCropKey: cropKey,
-      cropMatch: cropMatch,
-      classesForCrop: cropKey == null ? _labels.length : candidates.length,
       processedPng: pre.png,
       preprocessTime: preprocessTime,
       inferenceTime: inferenceTime,

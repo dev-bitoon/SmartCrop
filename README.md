@@ -15,7 +15,6 @@ It is built for farms with poor or no mobile signal. Everything runs on the phon
 the AI model, the image processing and the treatment advice. Once the app is
 installed, it never needs an internet connection.
 
-- 🌾 **Pick your crop first** so the diagnosis only considers diseases of that crop, with a warning if the leaf looks like a different one
 - 📷 **Built-in camera** with a square viewfinder: whatever is inside the square is exactly what gets analysed
 - 🧠 **Instant on-device AI**: a TensorFlow Lite MobileNetV2 model recognises 38 classes of healthy and diseased leaves
 - 🌱 **14 crops**: apple, blueberry, cherry, corn, grape, orange, peach, bell pepper, potato, raspberry, soybean, squash, strawberry and tomato
@@ -29,7 +28,7 @@ from Kaggle. It was trained on the PlantVillage dataset of about 54,000 leaf ima
 > Built with Flutter for *Elective 4 (Special Topics in IT) – Activity 5*.
 
 ## Features
-- **Camera capture and image processing**: an in-app camera with a live square viewfinder (or a gallery pick). The user first picks the crop, and the classifier only considers that crop's classes.
+- **Camera capture and image processing**: tap Take Photo to open SmartCrop's own camera, which has a live square viewfinder. You can also pick a photo from the gallery.
   The image is downscaled when captured, then decoded in a background isolate. EXIF rotation is corrected,
   the image is centre-cropped to a square and resized to 224×224 RGB, and pixel values are normalised to `[0, 1]`.
 - **On-device classification**: TFLite MobileNetV2 trained on PlantVillage, covering 38 classes across 14 crops.
@@ -45,7 +44,7 @@ lib/
   main.dart                  App entry and theme
   services/classifier.dart   Model loading, preprocessing, inference, softmax
   data/disease_guide.dart    Offline management guidance for all diseases
-  screens/home_screen.dart   Crop selection + start scan
+  screens/home_screen.dart   Home: Take Photo / Choose from Gallery
   screens/camera_screen.dart In-app camera with square viewfinder
   screens/result_screen.dart Diagnosis + guidance
 assets/models/
