@@ -37,6 +37,7 @@ dependencies:
   tflite_flutter: ^0.12.1
   image_picker: ^1.2.4
   image: ^4.13.1
+  camera: ^0.12.0+2
 
 dev_dependencies:
   flutter_test:

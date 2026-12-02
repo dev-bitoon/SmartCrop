@@ -36,6 +36,33 @@ class ResultScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
 
+          // ---- Crop mismatch warning ----
+          if (result.looksLikeOtherCrop)
+            Card(
+              color: Colors.red.shade50,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.error_outline, color: Colors.red),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'This leaf looks more like '
+                        '${result.unrestrictedBest.crop} '
+                        '(${result.unrestrictedBest.condition}, '
+                        '${(result.unrestrictedBest.confidence * 100).toStringAsFixed(0)}%) '
+                        'than ${best.crop}. Check that you chose the right '
+                        'crop, or retake the photo.',
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
           // ---- Main result ----
           Card(
             child: Padding(
@@ -57,10 +84,24 @@ class ResultScreen extends StatelessWidget {
                     ),
                   ]),
                   const SizedBox(height: 4),
-                  Text('Crop: ${best.crop}', style: theme.textTheme.titleMedium),
+                  Text(
+                    result.selectedCropKey != null
+                        ? 'Crop: ${best.crop} (selected)'
+                        : 'Crop: ${best.crop} (auto-detected)',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  if (result.classesForCrop == 1) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Note: the model only knows healthy ${best.crop} '
+                      'leaves, so it cannot detect diseases for this crop.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   _ConfidenceBar(value: best.confidence, color: color),
-                  if (best.confidence < lowConfidence) ...[
+                  if (best.confidence < lowConfidence ||
+                      (result.cropMatch < 0.25 && !result.looksLikeOtherCrop)) ...[
                     const SizedBox(height: 12),
                     const Text(
                       'Low confidence. Retake the photo with one clear leaf '
@@ -70,6 +111,40 @@ class ResultScreen extends StatelessWidget {
                   ],
                   const SizedBox(height: 8),
                   Text(guide.summary),
+                ],
+              ),
+            ),
+          ),
+
+          // ---- Image processing ----
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(result.processedPng,
+                        width: 96, height: 96, filterQuality: FilterQuality.none),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('What the model saw',
+                            style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Rotation fixed → centre square cropped → '
+                          'resized to 224×224 → colours scaled to 0–1. '
+                          'Checked against ${result.classesForCrop} '
+                          '${result.classesForCrop == 1 ? 'class' : 'classes'}.',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),

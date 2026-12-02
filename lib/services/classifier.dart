@@ -7,6 +7,17 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:tflite_flutter/tflite_flutter.dart';
 
+/// "Tomato___Late_blight" -> "Tomato"
+String cropKeyOf(String rawLabel) => rawLabel.split('___').first;
+
+/// Human-friendly crop name from a label prefix, e.g. "Corn_(maize)" -> "Corn".
+String cropDisplayName(String cropKey) => cropKey
+    .replaceAll('_(including_sour)', '')
+    .replaceAll('_(maize)', '')
+    .replaceAll('Pepper_bell', 'Bell Pepper')
+    .replaceAll('_', ' ')
+    .trim();
+
 /// One ranked prediction from the model.
 class Prediction {
   final int index;
@@ -15,16 +26,9 @@ class Prediction {
 
   const Prediction(this.index, this.rawLabel, this.confidence);
 
-  /// "Tomato___Late_blight" -> "Tomato"
-  String get crop {
-    final part = rawLabel.split('___').first;
-    return part
-        .replaceAll('_(including_sour)', '')
-        .replaceAll('_(maize)', '')
-        .replaceAll('Pepper_bell', 'Bell Pepper')
-        .replaceAll('_', ' ')
-        .trim();
-  }
+  String get cropKey => cropKeyOf(rawLabel);
+
+  String get crop => cropDisplayName(cropKey);
 
   /// "Tomato___Late_blight" -> "Late blight"
   String get condition {
@@ -39,13 +43,48 @@ class Prediction {
 }
 
 class ClassificationResult {
+  /// Top predictions (restricted to [selectedCropKey] when one was chosen).
   final List<Prediction> top;
+
+  /// The model's best guess over all 38 classes, ignoring the crop filter.
+  /// Used to warn when the photo looks like a different crop.
+  final Prediction unrestrictedBest;
+
+  /// Crop the user selected, or null for auto-detect.
+  final String? selectedCropKey;
+
+  /// Share of the model's total probability that fell on the selected crop
+  /// (1.0 for auto-detect). Low values mean the leaf doesn't look like it.
+  final double cropMatch;
+
+  /// Number of classes the model knows for the selected crop.
+  final int classesForCrop;
+
+  /// The exact 224x224 image fed to the model, as PNG bytes.
+  final Uint8List processedPng;
+
   final Duration preprocessTime;
   final Duration inferenceTime;
 
-  const ClassificationResult(this.top, this.preprocessTime, this.inferenceTime);
+  const ClassificationResult({
+    required this.top,
+    required this.unrestrictedBest,
+    required this.selectedCropKey,
+    required this.cropMatch,
+    required this.classesForCrop,
+    required this.processedPng,
+    required this.preprocessTime,
+    required this.inferenceTime,
+  });
 
   Prediction get best => top.first;
+
+  /// True when a crop was selected but the model strongly thinks it's another.
+  bool get looksLikeOtherCrop =>
+      selectedCropKey != null &&
+      unrestrictedBest.cropKey != selectedCropKey &&
+      unrestrictedBest.confidence > 0.6 &&
+      cropMatch < 0.25;
 }
 
 /// Wraps the Kaggle "rishitdagli/plant-disease" TFLite model
@@ -65,6 +104,19 @@ class PlantDiseaseClassifier {
 
   bool get isReady => _interpreter != null;
   int get inputSize => _inputShape[1];
+
+  /// Crop keys in label order, e.g. ["Apple", "Blueberry", ...].
+  List<String> get cropKeys {
+    final seen = <String>[];
+    for (final l in _labels) {
+      final k = cropKeyOf(l);
+      if (!seen.contains(k)) seen.add(k);
+    }
+    return seen;
+  }
+
+  int classCountFor(String cropKey) =>
+      _labels.where((l) => cropKeyOf(l) == cropKey).length;
 
   Future<void> load() async {
     if (_interpreter != null) return;
@@ -86,7 +138,13 @@ class PlantDiseaseClassifier {
         'output=$_outputShape labels=${_labels.length}');
   }
 
-  Future<ClassificationResult> classify(File imageFile, {int topK = 3}) async {
+  /// Classifies [imageFile]. When [cropKey] is given, only that crop's
+  /// classes are considered and their probabilities are re-normalised.
+  Future<ClassificationResult> classify(
+    File imageFile, {
+    String? cropKey,
+    int topK = 3,
+  }) async {
     if (_interpreter == null) await load();
     final interpreter = _interpreter!;
 
@@ -94,40 +152,27 @@ class PlantDiseaseClassifier {
     //    centre-crop to a square, resize to the model input size.
     final sw = Stopwatch()..start();
     final bytes = await imageFile.readAsBytes();
-    final rgb = await compute(
-      _preprocess,
-      _PreprocessRequest(bytes, inputSize),
-    );
+    final pre = await compute(_preprocess, _PreprocessRequest(bytes, inputSize));
+    final rgb = pre.rgb;
     final preprocessTime = sw.elapsed;
 
     // 2. Build the input tensor in the format the model expects.
     final h = _inputShape[1], w = _inputShape[2];
-    final Object input;
-    if (_inputType == TensorType.float32) {
-      // Model expects RGB in [0, 1].
-      input = List.generate(
-        1,
-        (_) => List.generate(
-          h,
-          (y) => List.generate(w, (x) {
-            final o = (y * w + x) * 3;
-            return [rgb[o] / 255.0, rgb[o + 1] / 255.0, rgb[o + 2] / 255.0];
-          }),
-        ),
-      );
-    } else {
-      // Quantised (uint8) variant – feed raw pixel values.
-      input = List.generate(
-        1,
-        (_) => List.generate(
-          h,
-          (y) => List.generate(w, (x) {
-            final o = (y * w + x) * 3;
-            return [rgb[o], rgb[o + 1], rgb[o + 2]];
-          }),
-        ),
-      );
-    }
+    final bool isFloat = _inputType == TensorType.float32;
+    final input = List.generate(
+      1,
+      (_) => List.generate(
+        h,
+        (y) => List.generate(w, (x) {
+          final o = (y * w + x) * 3;
+          return isFloat
+              // Model expects RGB in [0, 1].
+              ? [rgb[o] / 255.0, rgb[o + 1] / 255.0, rgb[o + 2] / 255.0]
+              // Quantised (uint8) variant: raw pixel values.
+              : [rgb[o], rgb[o + 1], rgb[o + 2]];
+        }),
+      ),
+    );
 
     final numClasses = _outputShape.last;
     final output = [List<double>.filled(numClasses, 0)];
@@ -137,22 +182,41 @@ class PlantDiseaseClassifier {
     interpreter.run(input, output);
     final inferenceTime = sw.elapsed;
 
-    // 4. Post-process: the model outputs logits, so apply softmax
-    //    (skipped automatically if it already outputs probabilities).
+    // 4. Post-process: logits -> probabilities.
     final probs = _toProbabilities(output.first);
-    final ranked = List.generate(probs.length, (i) => i)
-      ..sort((a, b) => probs[b].compareTo(probs[a]));
+    String label(int i) => i < _labels.length ? _labels[i] : 'Class $i';
 
-    final top = ranked
+    final allRanked = List.generate(probs.length, (i) => i)
+      ..sort((a, b) => probs[b].compareTo(probs[a]));
+    final unrestrictedBest =
+        Prediction(allRanked.first, label(allRanked.first), probs[allRanked.first]);
+
+    // 5. Restrict to the selected crop and re-normalise.
+    var candidates = allRanked;
+    var scale = 1.0;
+    var cropMatch = 1.0;
+    if (cropKey != null) {
+      candidates =
+          allRanked.where((i) => cropKeyOf(label(i)) == cropKey).toList();
+      cropMatch = candidates.fold<double>(0, (s, i) => s + probs[i]);
+      scale = cropMatch > 0 ? 1 / cropMatch : 1;
+    }
+
+    final top = candidates
         .take(topK)
-        .map((i) => Prediction(
-              i,
-              i < _labels.length ? _labels[i] : 'Class $i',
-              probs[i],
-            ))
+        .map((i) => Prediction(i, label(i), probs[i] * scale))
         .toList();
 
-    return ClassificationResult(top, preprocessTime, inferenceTime);
+    return ClassificationResult(
+      top: top,
+      unrestrictedBest: unrestrictedBest,
+      selectedCropKey: cropKey,
+      cropMatch: cropMatch,
+      classesForCrop: cropKey == null ? _labels.length : candidates.length,
+      processedPng: pre.png,
+      preprocessTime: preprocessTime,
+      inferenceTime: inferenceTime,
+    );
   }
 
   static List<double> _toProbabilities(List<double> values) {
@@ -178,14 +242,21 @@ class _PreprocessRequest {
   const _PreprocessRequest(this.bytes, this.size);
 }
 
-/// Runs in a background isolate. Returns tightly packed RGB bytes (size*size*3).
-Uint8List _preprocess(_PreprocessRequest req) {
+class _PreprocessResult {
+  final Uint8List rgb; // tightly packed RGB, size*size*3
+  final Uint8List png; // same image as PNG, for display
+  const _PreprocessResult(this.rgb, this.png);
+}
+
+/// Runs in a background isolate.
+_PreprocessResult _preprocess(_PreprocessRequest req) {
   final decoded = img.decodeImage(req.bytes);
   if (decoded == null) {
     throw const FormatException('Could not decode image');
   }
   final oriented = img.bakeOrientation(decoded);
 
+  // Centre square: matches the square viewfinder in the in-app camera.
   final side = math.min(oriented.width, oriented.height);
   final cropped = img.copyCrop(
     oriented,
@@ -211,5 +282,5 @@ Uint8List _preprocess(_PreprocessRequest req) {
       out[i++] = p.b.toInt();
     }
   }
-  return out;
+  return _PreprocessResult(out, img.encodePng(resized));
 }
